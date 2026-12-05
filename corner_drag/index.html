@@ -1,0 +1,141 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8" />
+<style>
+  body { margin: 0; padding: 0; background: transparent; overflow: hidden; font-family: sans-serif; }
+  #wrap { position: relative; width: 100%; display: flex; justify-content: center; }
+  canvas { border-radius: 8px; cursor: grab; max-width: 100%; height: auto; box-shadow: 0 2px 8px rgba(0,0,0,0.25); }
+  canvas:active { cursor: grabbing; }
+</style>
+</head>
+<body>
+<div id="wrap"><canvas id="c"></canvas></div>
+<script>
+  function sendMessageToStreamlitClient(type, data) {
+    window.parent.postMessage(Object.assign({ isStreamlitMessage: true, type: type }, data), "*");
+  }
+  function init() { sendMessageToStreamlitClient("streamlit:componentReady", { apiVersion: 1 }); }
+  function setFrameHeight(h) { sendMessageToStreamlitClient("streamlit:setFrameHeight", { height: h }); }
+  function sendValue(val) { sendMessageToStreamlitClient("streamlit:setComponentValue", { value: val }); }
+
+  const canvas = document.getElementById("c");
+  const ctx = canvas.getContext("2d");
+  const labels = ["TL", "TR", "BR", "BL"];
+  let img = new Image();
+  let pts = [[0.1, 0.1], [0.9, 0.1], [0.9, 0.9], [0.1, 0.9]];
+  let draggingIdx = -1;
+  let lastImgSrc = "";
+
+  function draw() {
+    if (!img.complete || img.naturalWidth === 0) return;
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
+    ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+
+    // Semi-transparent mask outside polygon
+    ctx.save();
+    ctx.fillStyle = "rgba(0, 0, 0, 0.28)";
+    ctx.beginPath();
+    ctx.rect(0, 0, canvas.width, canvas.height);
+    pts.forEach((p, i) => {
+      const x = p[0] * canvas.width, y = p[1] * canvas.height;
+      if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+    });
+    ctx.closePath();
+    ctx.fill("evenodd");
+    ctx.restore();
+
+    // Polygon border lines
+    ctx.strokeStyle = "#00ff78";
+    ctx.lineWidth = 3;
+    ctx.beginPath();
+    pts.forEach((p, i) => {
+      const x = p[0] * canvas.width, y = p[1] * canvas.height;
+      if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+    });
+    ctx.closePath();
+    ctx.stroke();
+
+    // Draggable corner handles
+    pts.forEach((p, i) => {
+      const x = p[0] * canvas.width, y = p[1] * canvas.height;
+      ctx.beginPath();
+      ctx.arc(x, y, draggingIdx === i ? 13 : 10, 0, Math.PI * 2);
+      ctx.fillStyle = draggingIdx === i ? "#ffbe0b" : "#ff2878";
+      ctx.fill();
+      ctx.lineWidth = 2.5;
+      ctx.strokeStyle = "#ffffff";
+      ctx.stroke();
+
+      ctx.fillStyle = "#00ffff";
+      ctx.font = "bold 13px sans-serif";
+      ctx.fillText(labels[i], Math.min(x + 12, canvas.width - 24), Math.max(y - 10, 16));
+    });
+  }
+
+  function getNormPos(evt) {
+    const rect = canvas.getBoundingClientRect();
+    const scaleX = canvas.width / rect.width;
+    const scaleY = canvas.height / rect.height;
+    const cx = (evt.clientX - rect.left) * scaleX;
+    const cy = (evt.clientY - rect.top) * scaleY;
+    return [
+      Math.max(0, Math.min(1, cx / canvas.width)),
+      Math.max(0, Math.min(1, cy / canvas.height))
+    ];
+  }
+
+  canvas.addEventListener("pointerdown", (e) => {
+    const [nx, ny] = getNormPos(e);
+    let best = -1, bestDist = 0.08;
+    pts.forEach((p, i) => {
+      const d = Math.hypot(p[0] - nx, p[1] - ny);
+      if (d < bestDist) { bestDist = d; best = i; }
+    });
+    if (best !== -1) {
+      draggingIdx = best;
+      canvas.setPointerCapture(e.pointerId);
+      draw();
+    }
+  });
+
+  canvas.addEventListener("pointermove", (e) => {
+    if (draggingIdx === -1) return;
+    pts[draggingIdx] = getNormPos(e);
+    draw();
+  });
+
+  canvas.addEventListener("pointerup", (e) => {
+    if (draggingIdx !== -1) {
+      draggingIdx = -1;
+      draw();
+      sendValue(pts.map(p => [Number(p[0].toFixed(4)), Number(p[1].toFixed(4))]));
+    }
+  });
+
+  window.addEventListener("message", (event) => {
+    if (event.data.type !== "streamlit:render") return;
+    const args = event.data.args;
+    if (args.corners) {
+      pts = args.corners.map(c => [c[0], c[1]]);
+    }
+    if (args.img_b64 && args.img_b64 !== lastImgSrc) {
+      lastImgSrc = args.img_b64;
+      img.onload = () => {
+        const displayW = Math.min(window.innerWidth || 420, 460);
+        const ratio = img.naturalHeight / img.naturalWidth;
+        canvas.width = displayW;
+        canvas.height = Math.round(displayW * ratio);
+        setFrameHeight(canvas.height + 8);
+        draw();
+      };
+      img.src = args.img_b64;
+    } else {
+      draw();
+    }
+  });
+
+  init();
+</script>
+</body>
+</html>
